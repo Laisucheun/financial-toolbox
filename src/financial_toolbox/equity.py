@@ -18,6 +18,7 @@ def equity_margins(revenue: float, gross_profit: float | None = None, operating_
                    free_cash_flow: float | None = None) -> dict:
     """Compute profitability margins: gross, operating, EBITDA, net and free-cash-flow margin.
     Use when: analysing how much of each sale becomes profit or cash.
+    Logic: Each margin = line item / revenue. Gross margin is dropped (with a note) if it equals operating margin (not reported separately) or exceeds 100%.
     Inputs: revenue; optional gross profit, operating income, EBITDA, net income, free cash flow (same unit).
     Returns: gross_margin, operating_margin, ebitda_margin, net_margin, fcf_margin (decimals), note. Gross margin is None when it equals operating margin (not reported separately) or exceeds 100% (data error).
     Related: equity_returns, equity_growth, credit_red_flags.
@@ -40,6 +41,7 @@ def equity_returns(net_income: float, total_assets: float, equity: float,
                    total_debt: float | None = None, tax_rate: float = 0.21) -> dict:
     """Compute return on equity (ROE), return on assets (ROA) and a return on invested capital (ROIC) proxy.
     Use when: judging how efficiently a company turns capital into profit.
+    Logic: ROE = NI / average equity (equity only if no prior; None if ≤ 0); ROA = NI / total assets; ROIC proxy = OI × (1 − t) / (equity + debt), or / total assets when equity ≤ 0 or no debt.
     Inputs: net income, total assets, equity; optional prior-year equity (ROE then uses average equity), operating income and total debt (for ROIC), tax_rate (default 21%).
     Returns: roe (None if equity ≤ 0), roa, roic_proxy (operating income × (1 − tax) / (equity + debt), or / total assets when equity ≤ 0).
     Related: equity_margins, equity_efficiency.
@@ -57,6 +59,7 @@ def equity_returns(net_income: float, total_assets: float, equity: float,
 def equity_growth(values: list[float | None]) -> dict:
     """Compute year-on-year growth and the compound annual growth rate (CAGR) of any metric over several years.
     Use when: measuring growth in revenue, earnings, dividends or any series.
+    Logic: YoY % = (cur − prev)/|prev| × 100, skipped if prev is 0 / missing or the sign flips; CAGR = (newest / oldest)^(1/(n−1)) − 1 over valid values, needs ≥ 3 and both ends > 0.
     Inputs: values ordered newest first, e.g. [FY25, FY24, FY23]. YoY is skipped across a sign change or from zero; CAGR needs ≥ 3 values and a positive start and end.
     Returns: yoy_pct (list, newest first), cagr (decimal), n_years.
     Related: equity_operating_leverage, equity_dividend_analysis.
@@ -79,6 +82,7 @@ def equity_operating_leverage(revenue_now: float, revenue_prior: float,
                               distortion_threshold: float = 15.0) -> dict:
     """Compute the degree of operating leverage: % change in operating income per 1% change in revenue.
     Use when: assessing how sensitive profits are to sales, or explaining a profit swing.
+    Logic: DOL = (%Δ operating income, on |prior OI|) ÷ (%Δ revenue); non_representative = |DOL| > threshold.
     Inputs: revenue and operating income for this year and the prior year; distortion_threshold (default 15x).
     Returns: operating_leverage, non_representative (true when |ratio| > threshold — the margin swung on a low base).
     Related: equity_growth, equity_margins, credit_red_flags.
@@ -97,6 +101,7 @@ def equity_efficiency(revenue: float, total_assets: float, cogs: float | None = 
                       inventory: float | None = None) -> dict:
     """Compute asset and inventory efficiency: asset turnover, inventory turnover and days sales of inventory (DSI).
     Use when: checking how hard assets work or how long stock sits before it sells.
+    Logic: Asset turnover = revenue / total assets; inventory turnover = COGS / inventory; DSI = inventory / COGS × 365 (only when both > 0).
     Inputs: revenue, total assets; optional COGS and inventory (same unit).
     Returns: asset_turnover, inventory_turnover, dsi_days (inventory metrics are None when inventory ≤ 0 or COGS ≤ 0).
     Related: equity_returns, equity_margins.
@@ -113,6 +118,7 @@ def equity_free_cash_flow(operating_cash_flow: float, capital_expenditures: floa
                           enterprise_value: float | None = None) -> dict:
     """Compute free cash flow (operating cash flow − capex) and FCF yield.
     Use when: measuring the cash a company generates after investment, or valuing it on cash flow.
+    Logic: FCF = OCF − |capex|; FCF ex-acquisitions = FCF − |acquisitions|; FCF yield = FCF / market cap; FCF/EV = FCF / EV.
     Inputs: operating cash flow, capital expenditures (sign ignored); optional acquisitions, market cap, enterprise value.
     Returns: free_cash_flow, fcf_ex_acquisitions, fcf_yield (FCF / market cap), fcf_to_ev.
     Related: equity_margins, equity_dividend_analysis, valuation_multiples.
@@ -128,6 +134,7 @@ def equity_dividend_analysis(dividends_paid: list[float | None], diluted_shares:
                              payout_base_label: str = "FCF") -> dict:
     """Analyse a dividend record: dividend per share, growth streak, CAGR, payout ratios, coverage and a 0–100 safety score.
     Use when: judging whether a dividend is sustainable and growing.
+    Logic: Per year: DPS = dividends / shares; payout = dividends / base and / NI; coverage = base / dividends. Streak = consecutive YoY DPS rises from newest; CAGR over all years. Score starts at 50: +20 payout < 50%, +10 < 75%, −10 > 90%, −20 > 100%; +15 streak ≥ 5, +10 ≥ 3; +10 CAGR > 5%, +5 > 3%; −10 latest cut; −20 no dividends; clamped 0–100.
     Inputs: lists ordered newest first, same length: dividends paid, diluted shares, net income, payout base (FCF by default; AFFO for REITs; net income for banks); payout_base_label to name the base.
     Returns: dps, dps_yoy_pct, consecutive_growth_years, dps_cagr_pct, payout ratios (%), dividend_coverage, dividend_safety_score (higher = safer).
     Related: equity_free_cash_flow, equity_growth.
@@ -175,6 +182,7 @@ def equity_dividend_analysis(dividends_paid: list[float | None], diluted_shares:
 def equity_fetch_company_overview(ticker: str) -> dict:
     """Fetch a company's business description and a breakdown of revenue by segment.
     Use when: you need to know what a company does and where its revenue comes from.
+    Logic: Business summary from yfinance .info longBusinessSummary; segment revenue from the latest 10-K's dimensional XBRL via edgartools (experimental, best effort).
     Inputs: ticker.
     Returns: summary (business description from Yahoo Finance), segments and period (best-effort from SEC XBRL; may be missing).
     Related: pipeline_equity_snapshot.
@@ -188,6 +196,7 @@ def equity_fetch_company_overview(ticker: str) -> dict:
 def equity_fetch_insider_transactions(ticker: str, lookback_days: int = 90) -> dict:
     """Fetch open-market insider buying and selling (SEC Form 4) for a US company.
     Use when: checking whether directors and officers are buying or selling their own shares.
+    Logic: Parses SEC Form 4 filings in the lookback window with edgartools; counts open-market buys / sells only (option exercises, RSU vesting, gifts ignored); net value = buys − sells; cluster buying = ≥ 3 distinct non-10b5-1 buyers. Cached in SQLite.
     Inputs: ticker; lookback_days (default 90).
     Returns: buy_count, sell_count, buy_value, sell_value, net_value, cluster_buying (≥ 3 insiders bought), transactions [{date, insider_name, position, transaction BUY/SELL, shares, price, value}].
     Related: equity_fetch_institutional_ownership, equity_fetch_short_interest.
@@ -204,6 +213,7 @@ def equity_fetch_insider_transactions(ticker: str, lookback_days: int = 90) -> d
 def equity_fetch_institutional_ownership(ticker: str) -> dict:
     """Fetch the largest institutional shareholders (13-F holders) and how holdings changed.
     Use when: checking who owns the stock and whether big funds are adding or trimming.
+    Logic: yfinance snapshot of the top-10 institutional holders, % institutional and % insider; stored per run in SQLite so 1-year and 3-year changes in shares and % can be computed once history exists.
     Inputs: ticker.
     Returns: top holders with shares and % held, plus changes versus snapshots stored on earlier calls.
     Related: equity_fetch_insider_transactions, equity_fetch_short_interest.
@@ -217,6 +227,7 @@ def equity_fetch_institutional_ownership(ticker: str) -> dict:
 def equity_fetch_short_interest(ticker: str) -> dict:
     """Fetch current short interest for a stock: shares sold short, % of float and days to cover.
     Use when: gauging bearish positioning or squeeze risk.
+    Logic: yfinance .info FINRA fields: sharesShort, shortPercentOfFloat, shortRatio (= days to cover); history kept in SQLite.
     Inputs: ticker.
     Returns: the current short-interest snapshot (stored locally on each call to build a history).
     Related: equity_fetch_institutional_ownership, technical_fetch_price_context.

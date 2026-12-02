@@ -135,7 +135,7 @@ def test_every_description_is_structured_for_tool_selection():
     for fns in tools_by_domain().values():
         for fn in fns:
             doc = inspect.getdoc(fn)
-            for label in ("Use when:", "Inputs:", "Returns:", "Related:", "Source:"):
+            for label in ("Use when:", "Logic:", "Inputs:", "Returns:", "Related:", "Source:"):
                 assert f"\n{label}" in doc, f"{fn.__name__} missing '{label}'"
             for name in doc.split("Related:")[1].split("\n")[0].replace(";", ",").split(","):
                 name = name.strip().split(" ")[0].rstrip(".")

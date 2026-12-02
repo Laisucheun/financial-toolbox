@@ -28,6 +28,7 @@ def credit_altman_z_score(working_capital: float, retained_earnings: float, ebit
                           revenue: float, total_assets: float) -> dict:
     """Compute the Altman Z-score, a bankruptcy-risk score for a non-financial company, and its zone.
     Use when: judging a company's distress / default risk from its balance sheet and income statement.
+    Logic: Z = 1.2·(WC/TA) + 1.4·(RE/TA) + 3.3·(EBIT/TA) + 0.6·(MVE/TL) + 1.0·(Sales/TA); zone: Z > 2.99 Safe, > 1.81 Grey, else Distress. Errors if TA or TL ≤ 0.
     Inputs: working capital, retained earnings, EBIT, market value of equity, total liabilities, revenue, total assets — all in the same currency unit. Not valid for banks, insurers, E&P producers or regulated utilities.
     Returns: z_score, zone (Safe > 2.99, Grey zone 1.81–2.99, Distress zone < 1.81), the five weighted components. It is a score, not a probability.
     Related: credit_red_flags, credit_liquidity_ratios, credit_leverage_ratios.
@@ -54,6 +55,7 @@ def credit_liquidity_ratios(current_assets: float, current_liabilities: float,
                             short_term_investments: float = 0.0) -> dict:
     """Compute short-term liquidity: current ratio, quick ratio, cash ratio and working capital.
     Use when: checking whether a company can meet obligations due within a year.
+    Logic: Current = CA/CL; Quick = (CA − Inventory)/CL; Cash = (Cash + ST investments)/CL (only if cash given); Working capital = CA − CL.
     Inputs: current assets, current liabilities; optional inventory, cash and short-term investments (same currency unit).
     Returns: current_ratio, quick_ratio ((CA − inventory) / CL), cash_ratio ((cash + ST investments) / CL), working_capital.
     Related: credit_leverage_ratios, credit_red_flags, credit_altman_z_score.
@@ -71,6 +73,7 @@ def credit_leverage_ratios(total_debt: float, equity: float | None = None, ebitd
                            interest_expense: float | None = None) -> dict:
     """Compute leverage and debt-service ratios: D/E, debt-to-capital, net debt/EBITDA and interest coverage.
     Use when: assessing how indebted a company is and whether earnings cover interest.
+    Logic: Net debt = Debt − Cash; D/E = Debt/Equity (equity > 0); Debt/Capital = Debt/(Debt + Equity); Net debt/EBITDA (EBITDA > 0); Coverage = EBIT/|Interest|.
     Inputs: total debt; optional equity, EBITDA, cash, EBIT, interest expense (sign ignored). Same currency unit.
     Returns: debt_to_equity (None if equity ≤ 0), debt_to_capital, net_debt, net_debt_to_ebitda, interest_coverage (EBIT / interest).
     Related: credit_liquidity_ratios, credit_red_flags, credit_fetch_debt_schedule.
@@ -89,6 +92,7 @@ def credit_leverage_ratios(total_debt: float, equity: float | None = None, ebitd
 def credit_is_derived_cost_of_debt(interest_expense: float, debt_begin: float, debt_end: float) -> dict:
     """Estimate a company's blended cost of debt from its own financials: interest expense / average total debt.
     Use when: no credit rating is available, or to cross-check a rating-implied cost of debt.
+    Logic: Average debt = (Debt_begin + Debt_end)/2; Kd = |Interest expense| / Average debt.
     Inputs: annual interest expense, total debt at the start and end of the year (same unit).
     Returns: cost_of_debt (decimal), average_debt.
     Related: bond_rating_implied_cost_of_debt, valuation_wacc.
@@ -101,6 +105,7 @@ def credit_is_derived_cost_of_debt(interest_expense: float, debt_begin: float, d
 def credit_debt_maturity_profile(maturities: dict[str, float], total_debt: float, filing_year: int) -> dict:
     """Analyse a debt maturity schedule: maturity wall, weighted-average maturity (WAM) and refinancing-risk flags.
     Use when: checking refinancing risk — whether a lot of debt falls due in one year or a short window.
+    Logic: Sort buckets by year; % = amount / max(total debt, Σ buckets); WAM = Σ(years from filing × amount)/Σ amount for buckets 1–30 yrs out; flag any year ≥ 25% and the first rolling 3-year window ≥ 45% ('thereafter' excluded).
     Inputs: maturities as {year label: amount}, e.g. {"2027": 500, "2028": 300, "thereafter": 1200}; total debt; the filing year (WAM is measured from it).
     Returns: maturity_wall (amount and % per year), wam_years, maturity_flags (any year ≥ 25% of debt; any 3-year window ≥ 45%).
     Related: credit_fetch_debt_schedule (gets the schedule), credit_fetch_debt_note.
@@ -138,6 +143,7 @@ def credit_debt_maturity_profile(maturities: dict[str, float], total_debt: float
 def credit_red_flags(metrics: dict, thresholds: dict | None = None) -> dict:
     """Screen a company's metrics against red-flag thresholds and explain each breach in plain language.
     Use when: summarising what looks risky after computing ratios (liquidity, leverage, coverage, distress, margins, growth, valuation).
+    Logic: Compares each supplied metric with its threshold (defaults merged with overrides): CR < 1.0, D/E > 3.0 or rising vs prior, coverage < 2.0, Altman Z < 1.81 (distress) / ≤ 2.99 (grey), GM drop > 500bps, revenue CAGR < 0, net margin < 0, |op leverage| > 15, EV/EBITDA > 30, P/E > 45; writes one sentence per breach.
     Inputs: metrics dict with any of current_ratio, de_ratio, de_ratio_prior, interest_coverage, altman_z, gross_margin, gross_margin_prior, revenue_cagr, net_margin (decimals), operating_leverage, ev_ebitda, pe_current, period (e.g. 'FY25'); optional thresholds to override the defaults (current ratio 1.0x, D/E 3.0x, coverage 2.0x, gross-margin drop 500bps, EV/EBITDA 30x, P/E 45x, operating leverage 15x).
     Returns: flags (list of sentences with value, threshold and consequence), count, thresholds_used.
     Related: credit_altman_z_score, credit_liquidity_ratios, credit_leverage_ratios, equity_margins.
@@ -183,6 +189,7 @@ def credit_red_flags(metrics: dict, thresholds: dict | None = None) -> dict:
 def credit_fetch_debt_schedule(ticker: str, filing_date: str) -> dict:
     """Fetch a US-listed company's debt data from SEC XBRL: total, current and non-current debt, maturity schedule and interest expense.
     Use when: you need real debt figures or a maturity schedule for a US filer.
+    Logic: SEC XBRL companyfacts for the 10-K at filing_date; tag waterfall: debt LongTermDebt → lease obligations → NotesPayable; maturities Y1–Y5 + thereafter; interest InterestExpense → InterestExpenseDebt → InterestPaidNet. Values in USD millions.
     Inputs: ticker; filing_date of the 10-K as 'YYYY-MM-DD' (find it with filings_recent).
     Returns: total_debt_m, current_debt_m, noncurrent_debt_m, maturities {year: millions}, interest_expense_m, source.
     Related: credit_debt_maturity_profile (analyse the schedule), credit_fetch_debt_note, credit_leverage_ratios.
@@ -197,6 +204,7 @@ def credit_fetch_debt_schedule(ticker: str, filing_date: str) -> dict:
 def credit_fetch_debt_note(ticker: str) -> dict:
     """Parse the debt note of a company's latest 10-K into individual borrowings.
     Use when: you need tranche-level detail (coupon, maturity, size) or a weighted-average interest rate.
+    Logic: edgartools finds the debt note in the latest 10-K by title; regexes for 7 note layouts extract tranches (name, stated / effective rate) and the maturity table; totals debt, weights the effective rate by size, picks the nearest maturity.
     Inputs: ticker (US SEC filer).
     Returns: tranches, maturities, total_debt_m, wtd_avg_rate, nearest_maturity, source.
     Related: credit_fetch_debt_schedule, credit_debt_maturity_profile.
@@ -210,6 +218,7 @@ def credit_fetch_debt_note(ticker: str) -> dict:
 def credit_rating_lookup(ticker: str) -> dict:
     """Look up a company's credit ratings (S&P, Moody's, Fitch) and outlook.
     Use when: you need a rating to pick a credit spread or describe credit quality.
+    Logic: Looks the ticker up in the pipeline's ratings.csv (manually maintained); returns None/'N/A' fields and logs a warning when missing.
     Inputs: ticker. Reads the pipeline's manually maintained ratings.csv, so ratings can be stale — check as_of_date.
     Returns: sp_rating, moodys_rating, fitch_rating, outlook, as_of_date (None / 'N/A' when not listed).
     Related: bond_rating_to_oas_series, bond_rating_implied_cost_of_debt.
