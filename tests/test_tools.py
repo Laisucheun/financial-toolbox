@@ -101,7 +101,7 @@ def test_every_tool_is_registered_with_a_description():
     tools = asyncio.run(server.list_tools())
     names = {t.name for t in tools}
     expected = {f.__name__ for fns in tools_by_domain().values() for f in fns}
-    assert names == expected and len(names) == len(expected) == 67
+    assert names == expected and len(names) == len(expected) == 70
     assert all(t.description for t in tools)
 
 

@@ -186,6 +186,115 @@ def credit_red_flags(metrics: dict, thresholds: dict | None = None) -> dict:
 
 
 @guarded
+def credit_dscr(ebitda: float, interest_paid: float, principal_due: float, tax_paid: float = 0.0,
+                min_dscr: float = 1.25) -> dict:
+    """Compute the DSCR (Debt Service Coverage Ratio): how many times a year's cash flow covers interest plus principal due.
+    Use when: sizing or reviewing a loan and asking whether the borrower's cash flow can pay its debt service.
+    Logic: CFADS (cash flow available for debt service) = EBITDA − |tax paid|; debt service = |interest paid| + |principal due in the year|; DSCR = CFADS / debt service; meets_minimum when DSCR ≥ min_dscr (default 1.25x, a common lender floor). Errors if debt service is zero.
+    Inputs: EBITDA, interest paid, principal due within the year, optional tax paid (signs ignored for costs), optional min_dscr. Same currency unit, same 12-month period.
+    Returns: dscr, cfads, debt_service, min_dscr, meets_minimum, headroom (CFADS − min_dscr × debt service; negative means a shortfall).
+    Related: credit_leverage_ratios, credit_scorecard, credit_debt_maturity_profile.
+    Source: credit-evaluation-pack logic (standalone)."""
+    debt_service = abs(interest_paid) + abs(principal_due)
+    if debt_service == 0:
+        return {"error": "interest_paid and principal_due are both zero, so there is no debt service to cover"}
+    cfads = ebitda - abs(tax_paid or 0.0)
+    dscr = cfads / debt_service
+    return {"dscr": round(dscr, 4), "cfads": cfads, "debt_service": debt_service, "min_dscr": min_dscr,
+            "meets_minimum": dscr >= min_dscr, "headroom": cfads - min_dscr * debt_service}
+
+
+@guarded
+def credit_cash_conversion_cycle(revenue: float, cost_of_sales: float, receivables: float,
+                                 inventory: float, payables: float, days_in_period: int = 365) -> dict:
+    """Compute the cash conversion cycle: days to collect from customers plus days stock sits, minus days taken to pay suppliers.
+    Use when: judging working-capital needs, how much a borrower's growth ties up in cash, or why profit isn't turning into cash.
+    Logic: DSO (days sales outstanding) = receivables / revenue × days; DIO (days inventory outstanding) = inventory / |cost of sales| × days; DPO (days payables outstanding) = payables / |cost of sales| × days; CCC = DSO + DIO − DPO. Use average balances where available.
+    Inputs: revenue and cost of sales for the period (cost sign ignored), trade receivables, inventory and trade payables (period-end or average), optional days_in_period (365 for a year, 90 for a quarter).
+    Returns: dso_days, dio_days, dpo_days, ccc_days (None for any part whose denominator is zero).
+    Related: credit_liquidity_ratios, equity_efficiency, credit_scorecard.
+    Source: credit-evaluation-pack logic (standalone)."""
+    cogs = abs(cost_of_sales) if cost_of_sales is not None else None
+    dso = safe_div(receivables * days_in_period, revenue)
+    dio = safe_div(inventory * days_in_period, cogs)
+    dpo = safe_div(payables * days_in_period, cogs)
+    ccc = dso + dio - dpo if None not in (dso, dio, dpo) else None
+    r = lambda x: None if x is None else round(x, 1)  # noqa: E731
+    return {"dso_days": r(dso), "dio_days": r(dio), "dpo_days": r(dpo), "ccc_days": r(ccc)}
+
+
+# Credit scorecard: (key, label, weight, higher_is_better, cut-offs for scores 5, 4, 3, 2).
+# Illustrative lender rules of thumb, not calibrated on default data.
+SCORECARD_FACTORS = [
+    ("net_debt_to_ebitda", "Net debt / EBITDA", 0.25, False, (1.0, 2.0, 3.0, 4.5)),
+    ("interest_cover", "Interest cover (EBIT / finance costs)", 0.20, True, (8.0, 4.0, 2.5, 1.5)),
+    ("dscr", "DSCR (Debt Service Coverage Ratio)", 0.20, True, (2.0, 1.5, 1.25, 1.0)),
+    ("gearing", "Gearing (debt / equity)", 0.10, False, (0.3, 0.6, 1.0, 2.0)),
+    ("current_ratio", "Current ratio", 0.10, True, (2.0, 1.5, 1.2, 1.0)),
+    ("ebit_margin", "EBIT margin", 0.10, True, (0.20, 0.12, 0.07, 0.03)),
+    ("revenue", "Scale (revenue)", 0.05, True, (5e9, 1e9, 5e8, 1e8)),
+]
+SCORECARD_GRADES = [(4.5, 1, "Strong"), (4.0, 2, "Good"), (3.5, 3, "Satisfactory"), (3.0, 4, "Adequate"),
+                    (2.5, 5, "Watch"), (2.0, 6, "Weak"), (0.0, 7, "High risk")]
+SCORECARD_RECOMMENDATION = {
+    1: "Acceptable on standard terms.", 2: "Acceptable on standard terms.",
+    3: "Acceptable; monitor leverage and coverage annually.",
+    4: "Acceptable with covenants (leverage and DSCR floors).",
+    5: "Refer to credit committee; consider security and tighter covenants.",
+    6: "Decline unless strong security or a guarantor is available.", 7: "Decline.",
+}
+
+
+@guarded
+def credit_scorecard(metrics: dict) -> dict:
+    """Grade a borrower on a 7-factor credit scorecard and map it to an internal rating from 1 (Strong) to 7 (High risk).
+    Use when: turning a set of credit ratios into one rating and a lending recommendation, e.g. for a credit paper.
+    Logic: Each factor scores 5 (strong) to 1 (weak) against fixed cut-offs — net debt/EBITDA ≤1.0/2.0/3.0/4.5x (25%), interest cover ≥8/4/2.5/1.5x (20%), DSCR ≥2.0/1.5/1.25/1.0x (20%), gearing ≤0.3/0.6/1.0/2.0x (10%), current ratio ≥2.0/1.5/1.2/1.0x (10%), EBIT margin ≥20/12/7/3% (10%), revenue ≥5bn/1bn/500m/100m (5%). Net cash scores 5; no finance costs scores 5 on cover; negative equity scores 1 on gearing. Missing factors drop out and the rest are re-weighted; over 30% of weight missing marks the grade provisional. Weighted score ≥4.5 → 1, ≥4.0 → 2, ≥3.5 → 3, ≥3.0 → 4, ≥2.5 → 5, ≥2.0 → 6, else 7. Overrides: negative equity → 7; Altman Z'' below 1.10 caps the grade at 5. Cut-offs are illustrative, not calibrated on default data.
+    Inputs: metrics dict with any of net_debt_to_ebitda, interest_cover, dscr, gearing, current_ratio, ebit_margin (decimal), revenue (in the currency unit, scale cut-offs assume RM or similar); optional net_debt, ebitda, finance_costs, total_equity and altman_z_double_prime for the special cases and overrides.
+    Returns: grade, grade_label, weighted_score, provisional, recommendation, overrides, factors (value, score, weight, note per factor).
+    Related: credit_dscr, credit_leverage_ratios, credit_liquidity_ratios, credit_red_flags.
+    Source: credit-evaluation-pack logic (standalone)."""
+    m = {k: num(v) for k, v in metrics.items()}
+    factors, total_w, missing_w, acc = [], 0.0, 0.0, 0.0
+    for key, label, weight, higher, cuts in SCORECARD_FACTORS:
+        value, score, note = m.get(key), None, ""
+        if value is None:
+            if key == "net_debt_to_ebitda" and m.get("net_debt") is not None and m["net_debt"] <= 0:
+                score, note = 5, "net cash"
+            elif key == "net_debt_to_ebitda" and m.get("ebitda") is not None and m["ebitda"] <= 0:
+                score, note = 1, "EBITDA zero or negative with net debt"
+            elif key == "interest_cover" and m.get("finance_costs") == 0:
+                score, note = 5, "no finance costs"
+            elif key == "gearing" and m.get("total_equity") is not None and m["total_equity"] <= 0:
+                score, note = 1, "negative equity"
+            else:
+                note = "data missing"
+        else:
+            score = next((s for s, cut in zip((5, 4, 3, 2), cuts)
+                          if (value >= cut if higher else value <= cut)), 1)
+        factors.append({"factor": key, "label": label, "weight": weight, "value": value, "score": score, "note": note})
+        if score is None:
+            missing_w += weight
+        else:
+            total_w += weight
+            acc += weight * score
+    if not total_w:
+        return {"error": "none of the scorecard factors were supplied"}
+    weighted = acc / total_w
+    grade, label = next((g, lbl) for cut, g, lbl in SCORECARD_GRADES if weighted >= cut)
+    overrides = []
+    if m.get("total_equity") is not None and m["total_equity"] <= 0:
+        grade, label = 7, "High risk"
+        overrides.append("Negative equity: grade set to 7.")
+    elif m.get("altman_z_double_prime") is not None and m["altman_z_double_prime"] < 1.10 and grade < 5:
+        grade, label = 5, "Watch"
+        overrides.append("Altman Z'' in distress zone (below 1.10): grade capped at 5.")
+    return {"grade": grade, "grade_label": label, "weighted_score": round(weighted, 3),
+            "provisional": missing_w > 0.30, "recommendation": SCORECARD_RECOMMENDATION[grade],
+            "overrides": overrides, "factors": factors}
+
+
+@guarded
 def credit_fetch_debt_schedule(ticker: str, filing_date: str) -> dict:
     """Fetch a US-listed company's debt data from SEC XBRL: total, current and non-current debt, maturity schedule and interest expense.
     Use when: you need real debt figures or a maturity schedule for a US filer.
