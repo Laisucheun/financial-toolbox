@@ -3,7 +3,7 @@
 An MCP (Model Context Protocol) server that turns the analysis functions from the
 **[Equity Snapshot Pipeline](https://github.com/Laisucheun/Equity_Snapshot_Pipeline)** and the
 financial-analysis tools from **[fin-research-agent](https://github.com/Schadenfreunde/fin-research-agent)**
-into **67 reusable tools** (one version of each function), grouped by domain: credit, bond, valuation, equity, earnings quality,
+into **70 reusable tools** (one version of each function), grouped by domain: credit, bond, valuation, equity, earnings quality,
 technical, quant, macro, SEC filings and full pipeline runs.
 
 Any MCP client (Claude Desktop, Claude Code, other agents) can call them.
@@ -13,6 +13,7 @@ Any MCP client (Claude Desktop, Claude Code, other agents) can call them.
 | Kind | What it means | Needs |
 |---|---|---|
 | **Pipeline logic (standalone)** | Pure calculator re-implementing the Equity Snapshot Pipeline's formulas and guards (Altman Z, WACC, ROIC proxy, CAGR rules, red-flag thresholds, debt-maturity WAM, dividend safety score). Takes numbers, returns numbers. | Nothing |
+| **Credit-evaluation-pack logic (standalone)** | Pure calculator re-implementing the lending rules from the author's credit evaluation pack: DSCR (Debt Service Coverage Ratio), cash conversion cycle and the 7-factor credit scorecard with its 1–7 rating. Scorecard cut-offs are illustrative, not calibrated on default data. | Nothing |
 | **Pipeline** | Thin wrapper that imports your local pipeline clone and calls its loaders / orchestrator. | `EQUITY_PIPELINE_PATH` + the pipeline's dependencies |
 | **fin-research-agent** | Vendored code (MIT) from fin-research-agent's `tools/` folder, imports rewired, logic unchanged. | FRED tools need `FRED_API_KEY`; others are free |
 
@@ -95,7 +96,7 @@ Legend: no mark = pure calculator (works offline, no setup) · 🌐 = fetches li
 A function becomes a tool automatically when it lives in a domain module and its name starts with the domain prefix.
 
 <!-- CATALOG:START -->
-### Credit & solvency (`credit_`, 9 tools)
+### Credit & solvency (`credit_`, 12 tools)
 
 | Tool | What it does | Inputs | Logic | Output |
 |---|---|---|---|---|
@@ -105,6 +106,9 @@ A function becomes a tool automatically when it lives in a domain module and its
 | `credit_is_derived_cost_of_debt` | Estimate a company's blended cost of debt from its own financials: interest expense / average total debt | annual interest expense, total debt at the start and end of the year (same unit) | Average debt = (Debt_begin + Debt_end)/2; Kd = \|Interest expense\| / Average debt | cost_of_debt (decimal), average_debt |
 | `credit_debt_maturity_profile` | Analyse a debt maturity schedule: maturity wall, weighted-average maturity (WAM) and refinancing-risk flags | maturities as {year label: amount}, e.g. {"2027": 500, "2028": 300, "thereafter": 1200}; total debt; the filing year (WAM is measured from it) | Sort buckets by year; % = amount / max(total debt, Σ buckets); WAM = Σ(years from filing × amount)/Σ amount for buckets 1–30 yrs out; flag any year ≥ 25% and the first rolling 3-year window ≥ 45% ('thereafter' excluded) | maturity_wall (amount and % per year), wam_years, maturity_flags (any year ≥ 25% of debt; any 3-year window ≥ 45%) |
 | `credit_red_flags` | Screen a company's metrics against red-flag thresholds and explain each breach in plain language | metrics dict with any of current_ratio, de_ratio, de_ratio_prior, interest_coverage, altman_z, gross_margin, gross_margin_prior, revenue_cagr, net_margin (decimals), operating_leverage, ev_ebitda, pe_current, period (e.g. 'FY25'); optional thresholds to override the defaults (current ratio 1.0x, D/E 3.0x, coverage 2.0x, gross-margin drop 500bps, EV/EBITDA 30x, P/E 45x, operating leverage 15x) | Compares each supplied metric with its threshold (defaults merged with overrides): CR < 1.0, D/E > 3.0 or rising vs prior, coverage < 2.0, Altman Z < 1.81 (distress) / ≤ 2.99 (grey), GM drop > 500bps, revenue CAGR < 0, net margin < 0, \|op leverage\| > 15, EV/EBITDA > 30, P/E > 45; writes one sentence per breach | flags (list of sentences with value, threshold and consequence), count, thresholds_used |
+| `credit_dscr` | Compute the DSCR (Debt Service Coverage Ratio): how many times a year's cash flow covers interest plus principal due | EBITDA, interest paid, principal due within the year, optional tax paid (signs ignored for costs), optional min_dscr. Same currency unit, same 12-month period | CFADS (cash flow available for debt service) = EBITDA − \|tax paid\|; debt service = \|interest paid\| + \|principal due in the year\|; DSCR = CFADS / debt service; meets_minimum when DSCR ≥ min_dscr (default 1.25x, a common lender floor). Errors if debt service is zero | dscr, cfads, debt_service, min_dscr, meets_minimum, headroom (CFADS − min_dscr × debt service; negative means a shortfall) |
+| `credit_cash_conversion_cycle` | Compute the cash conversion cycle: days to collect from customers plus days stock sits, minus days taken to pay suppliers | revenue and cost of sales for the period (cost sign ignored), trade receivables, inventory and trade payables (period-end or average), optional days_in_period (365 for a year, 90 for a quarter) | DSO (days sales outstanding) = receivables / revenue × days; DIO (days inventory outstanding) = inventory / \|cost of sales\| × days; DPO (days payables outstanding) = payables / \|cost of sales\| × days; CCC = DSO + DIO − DPO. Use average balances where available | dso_days, dio_days, dpo_days, ccc_days (None for any part whose denominator is zero) |
+| `credit_scorecard` | Grade a borrower on a 7-factor credit scorecard and map it to an internal rating from 1 (Strong) to 7 (High risk) | metrics dict with any of net_debt_to_ebitda, interest_cover, dscr, gearing, current_ratio, ebit_margin (decimal), revenue (in the currency unit, scale cut-offs assume RM or similar); optional net_debt, ebitda, finance_costs, total_equity and altman_z_double_prime for the special cases and overrides | Each factor scores 5 (strong) to 1 (weak) against fixed cut-offs — net debt/EBITDA ≤1.0/2.0/3.0/4.5x (25%), interest cover ≥8/4/2.5/1.5x (20%), DSCR ≥2.0/1.5/1.25/1.0x (20%), gearing ≤0.3/0.6/1.0/2.0x (10%), current ratio ≥2.0/1.5/1.2/1.0x (10%), EBIT margin ≥20/12/7/3% (10%), revenue ≥5bn/1bn/500m/100m (5%). Net cash scores 5; no finance costs scores 5 on cover; negative equity scores 1 on gearing. Missing factors drop out and the rest are re-weighted; over 30% of weight missing marks the grade provisional. Weighted score ≥4.5 → 1, ≥4.0 → 2, ≥3.5 → 3, ≥3.0 → 4, ≥2.5 → 5, ≥2.0 → 6, else 7. Overrides: negative equity → 7; Altman Z'' below 1.10 caps the grade at 5. Cut-offs are illustrative, not calibrated on default data | grade, grade_label, weighted_score, provisional, recommendation, overrides, factors (value, score, weight, note per factor) |
 | `credit_fetch_debt_schedule` 🔌 | Fetch a US-listed company's debt data from SEC XBRL: total, current and non-current debt, maturity schedule and interest expense | ticker; filing_date of the 10-K as 'YYYY-MM-DD' (find it with filings_recent) | SEC XBRL companyfacts for the 10-K at filing_date; tag waterfall: debt LongTermDebt → lease obligations → NotesPayable; maturities Y1–Y5 + thereafter; interest InterestExpense → InterestExpenseDebt → InterestPaidNet. Values in USD millions | total_debt_m, current_debt_m, noncurrent_debt_m, maturities {year: millions}, interest_expense_m, source |
 | `credit_fetch_debt_note` 🔌 | Parse the debt note of a company's latest 10-K into individual borrowings | ticker (US SEC filer) | edgartools finds the debt note in the latest 10-K by title; regexes for 7 note layouts extract tranches (name, stated / effective rate) and the maturity table; totals debt, weights the effective rate by size, picks the nearest maturity | tranches, maturities, total_debt_m, wtd_avg_rate, nearest_maturity, source |
 | `credit_rating_lookup` 🔌 | Look up a company's credit ratings (S&P, Moody's, Fitch) and outlook | ticker. Reads the pipeline's manually maintained ratings.csv, so ratings can be stale — check as_of_date | Looks the ticker up in the pipeline's ratings.csv (manually maintained); returns None/'N/A' fields and logs a warning when missing | sp_rating, moodys_rating, fitch_rating, outlook, as_of_date (None / 'N/A' when not listed) |
@@ -248,8 +252,8 @@ A function becomes a tool automatically when it lives in a domain module and its
 pip install -e ".[dev]" && pytest -q
 ```
 
-The offline suite (16 tests) checks every calculator against hand-worked values, the vendored maths, that all
-67 tools register with descriptions, that every tool is wrapped by the error catcher (bad inputs return
+The offline suite (20 tests) checks every calculator against hand-worked values, the vendored maths, that all
+70 tools register with descriptions, that every tool is wrapped by the error catcher (bad inputs return
 `{"error": ...}` instead of raising), that no removed duplicate is still registered, that every description has all five sections, and the message when the
 pipeline path is missing. A stdio
 round-trip with the official MCP client was also checked. Live data tools were wired and import-tested, but
